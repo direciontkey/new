@@ -58,12 +58,8 @@ Feature._config = {
 	FOV_CENTER_TRANSPARENCY = 0.5,
 	FOV_VISUAL_DISTANCE = 100,
 	FOV_VISUAL_LENGTH = 0.75,
-	EXACT_BOUNDARY_SEGMENTS = 48,
+	EXACT_BOUNDARY_SEGMENTS = 96,
 	DOUBLE_CLICK_TIME = 0.25,
-	-- Player targeting
-	TARGET_TEAM_NAME = "Monsters",
-	TARGET_PLAYER_PRIORITY = 2, -- between close monsters (2) and far monsters (3)
-	INCLUDE_PLAYERS = true,
 }
 
 -- ============================================
@@ -405,101 +401,6 @@ function Feature._isPlayerCharacter(model)
 end
 
 -- ============================================
--- WORKSPACE PLAYERS / TEAM DETECTION
--- ============================================
-
--- Returns the Team "Value" string for a player folder in workspace.Players.
--- Handles both StringValue (most common) and ObjectValue (targeting a Team folder).
-function Feature._getTeamValue(playerFolder)
-	if not playerFolder then return nil end
-
-	local team = playerFolder:FindFirstChild("TEAM")
-	if not team then return nil end
-
-	if team:IsA("StringValue") then
-		return team.Value
-	elseif team:IsA("ObjectValue") then
-		local target = team.Value
-		if target then return target.Name end
-	end
-
-	return nil
-end
-
--- Returns true if a model is a targetable player (Monsters team).
-function Feature._isTargetablePlayer(model)
-	if not Feature._config.INCLUDE_PLAYERS then return false end
-	if not model or not model:IsA("Model") then return false end
-
-	local workspacePlayers = Feature._workspace:FindFirstChild("Players")
-	if not workspacePlayers then return false end
-
-	-- The player folder should be a direct descendant. Usually:
-	-- workspace.Players.<PlayerName> is a folder containing TEAM + character.
-	-- But sometimes the folder itself IS the character model.
-	local playerFolder = model.Parent
-	if not playerFolder or playerFolder.Parent ~= workspacePlayers then
-		return false
-	end
-
-	if not playerFolder:IsA("Folder") then return false end
-
-	local teamName = Feature._getTeamValue(playerFolder)
-	if teamName ~= Feature._config.TARGET_TEAM_NAME then
-		return false
-	end
-
-	return true
-end
-
--- Scans workspace.Players for all players with TEAM == "Monsters" and returns
--- {model, humanoid, playerFolder, isPlayerTarget} entries.
-function Feature._getTargetablePlayerEntries()
-	local entries = {}
-	if not Feature._config.INCLUDE_PLAYERS then return entries end
-
-	local workspacePlayers = Feature._workspace:FindFirstChild("Players")
-	if not workspacePlayers then return entries end
-
-	for _, playerFolder in ipairs(workspacePlayers:GetChildren()) do
-		if playerFolder:IsA("Folder") then
-			local teamName = Feature._getTeamValue(playerFolder)
-			if teamName == Feature._config.TARGET_TEAM_NAME then
-				-- Case A: the folder itself is the character model
-				if playerFolder:FindFirstChildWhichIsA("Humanoid", true) then
-					local humanoid = playerFolder:FindFirstChildWhichIsA("Humanoid", true)
-					if humanoid and humanoid.Health > 0 then
-						entries[#entries + 1] = {
-							model = playerFolder,
-							humanoid = humanoid,
-							playerFolder = playerFolder,
-							isPlayerTarget = true,
-						}
-					end
-				else
-					-- Case B: folder contains a Model child (the character)
-					for _, child in ipairs(playerFolder:GetChildren()) do
-						if child:IsA("Model") then
-							local humanoid = child:FindFirstChildWhichIsA("Humanoid", true)
-							if humanoid and humanoid.Health > 0 then
-								entries[#entries + 1] = {
-									model = child,
-									humanoid = humanoid,
-									playerFolder = playerFolder,
-									isPlayerTarget = true,
-								}
-							end
-						end
-					end
-				end
-			end
-		end
-	end
-
-	return entries
-end
-
--- ============================================
 -- MONSTER DETECTION
 -- ============================================
 
@@ -510,7 +411,6 @@ end
 function Feature._isMonsterModel(model)
 	if not model or not model:IsA("Model") then return false end
 	if Feature._isPlayerCharacter(model) then return false end
-	if Feature._isTargetablePlayer(model) then return false end
 
 	local monstersFolder = Feature._getMonstersFolder()
 	if not monstersFolder then return false end
@@ -522,8 +422,7 @@ function Feature._invalidateMonsterCache()
 	Feature._monsterCacheDirty = true
 end
 
--- Returns ALL targets (monsters + Monsters-team players).
-function Feature._getAllTargets()
+function Feature._getAllMonsters()
 	local now = os.clock()
 
 	if not Feature._monsterCacheDirty
@@ -531,38 +430,59 @@ function Feature._getAllTargets()
 		return Feature._monsterCache
 	end
 
-	local targets = {}
+	local monsters = {}
+	local added = {}
+
+	local function addMonster(model)
+		if not model or added[model] or not model:IsA("Model") then
+			return
+		end
+
+		local humanoid = model:FindFirstChildWhichIsA("Humanoid", true)
+
+		if humanoid and humanoid.Health > 0 then
+			added[model] = true
+			monsters[#monsters + 1] = {
+				model = model,
+				humanoid = humanoid
+			}
+		end
+	end
+
+	-- Existing workspace.Monsters
 	local monstersFolder = Feature._getMonstersFolder()
 
 	if monstersFolder then
 		for _, object in ipairs(monstersFolder:GetDescendants()) do
-			if object:IsA("Model") and Feature._isMonsterModel(object) then
-				local humanoid = object:FindFirstChildWhichIsA("Humanoid", true)
+			if object:IsA("Model") then
+				addMonster(object)
+			end
+		end
+	end
 
-				if humanoid and humanoid.Health > 0 then
-					targets[#targets + 1] = {
-						model = object,
-						humanoid = humanoid,
-						isPlayerTarget = false,
-					}
+	-- workspace.Players player TEAM detection
+	local playersFolder = Feature._workspace:FindFirstChild("Players")
+
+	if playersFolder then
+		for _, playerFolder in ipairs(playersFolder:GetChildren()) do
+			local team = playerFolder:FindFirstChild("TEAM")
+
+			if team and team.Value == "Monsters" then
+				local player = Feature._players:FindFirstChild(playerFolder.Name)
+
+				if player and player.Character then
+					addMonster(player.Character)
 				end
 			end
 		end
 	end
 
-	for _, entry in ipairs(Feature._getTargetablePlayerEntries()) do
-		targets[#targets + 1] = entry
-	end
-
-	Feature._monsterCache = targets
+	Feature._monsterCache = monsters
 	Feature._monsterCacheTime = now
 	Feature._monsterCacheDirty = false
 
-	return targets
+	return monsters
 end
-
--- Backwards-compat alias
-Feature._getAllMonsters = Feature._getAllTargets
 
 -- ============================================
 -- TARGET PRIORITY
@@ -578,16 +498,15 @@ function Feature._isBoss(modelName)
 	return false
 end
 
-function Feature._getPriority(modelName, distance, isPlayerTarget)
+function Feature._getPriority(modelName, distance)
 	local boss = Feature._isBoss(modelName)
 	local close = distance <= Feature._config.CLOSE_RANGE
 
 	if boss and close then return 1 end
 	if not boss and close then return 2 end
-	if isPlayerTarget then return 3 end
-	if boss then return 4 end
+	if boss then return 3 end
 
-	return 5
+	return 4
 end
 
 -- ============================================
@@ -625,18 +544,19 @@ function Feature._getBestTarget()
 		end
 	end
 
-	local bestParts = {}
-	local bestDistances = {}
-	for p = 1, 5 do
-		bestParts[p] = nil
-		bestDistances[p] = math.huge
-	end
+	local bestParts = {nil, nil, nil, nil}
+	local bestDistances = {
+		math.huge,
+		math.huge,
+		math.huge,
+		math.huge
+	}
 
 	local rootPosition = rootPart.Position
-	local targets = Feature._getAllTargets()
+	local monsters = Feature._getAllMonsters()
 
-	for i = 1, #targets do
-		local entry = targets[i]
+	for i = 1, #monsters do
+		local entry = monsters[i]
 		local model = entry.model
 		local humanoid = entry.humanoid
 
@@ -654,8 +574,7 @@ function Feature._getBestTarget()
 
 					local priority = Feature._getPriority(
 						model.Name,
-						distance,
-						entry.isPlayerTarget == true
+						distance
 					)
 
 					if distance < bestDistances[priority] then
@@ -667,7 +586,7 @@ function Feature._getBestTarget()
 		end
 	end
 
-	for priority = 1, 5 do
+	for priority = 1, 4 do
 		if bestParts[priority] then
 			Feature._targetCache.part = bestParts[priority]
 			Feature._targetCache.time = now
