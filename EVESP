@@ -1,0 +1,340 @@
+local ESP = {
+	NAME = "ESP",
+	_players = game:GetService("Players"),
+	_runService = game:GetService("RunService"),
+	_workspace = game:GetService("Workspace"),
+	_enabled = false,
+	_externalPause = false,
+	_generation = 0,
+	_connections = {},
+	_instances = {},
+	_tasks = {},
+	_tracked = {}, -- [model] = {highlight=Highlight, team=string}
+	_guiElements = {},
+}
+
+-- ============================================
+-- CONFIGURATION
+-- ============================================
+
+ESP._config = {
+	REFRESH_INTERVAL = 0.30,
+	TEAM_FOLDER_NAME = "TEAM",
+	TEAM_COLORS = {
+		Monsters = Color3.fromRGB(255, 60, 60),   -- red
+		Players  = Color3.fromRGB(60, 255, 120),  -- green
+	},
+	DEFAULT_COLOR = Color3.fromRGB(200, 200, 200),
+	HIGHLIGHT_FILL_TRANSPARENCY = 0.65,
+	HIGHLIGHT_OUTLINE_TRANSPARENCY = 0.20,
+	INCLUDE_MONSTERS_FOLDER = false,
+}
+
+-- ============================================
+-- EXTERNAL PAUSE
+-- ============================================
+
+function ESP.setExternalPause(paused)
+	paused = paused == true
+	if ESP._externalPause == paused then return end
+	ESP._externalPause = paused
+	ESP._applyAllVisibility()
+end
+
+-- ============================================
+-- TRACKING HELPERS
+-- ============================================
+
+function ESP._safeDisconnect(connection)
+	if connection then pcall(function() connection:Disconnect() end) end
+end
+
+function ESP._safeDestroy(instance)
+	if instance then pcall(function() instance:Destroy() end) end
+end
+
+function ESP._safeCancel(thread)
+	if thread then pcall(function() task.cancel(thread) end) end
+end
+
+function ESP._trackConnection(connection)
+	if connection then ESP._connections[#ESP._connections + 1] = connection end
+	return connection
+end
+
+function ESP._trackInstance(instance)
+	if instance then ESP._instances[#ESP._instances + 1] = instance end
+	return instance
+end
+
+function ESP._trackTask(thread)
+	if thread then ESP._tasks[#ESP._tasks + 1] = thread end
+	return thread
+end
+
+-- ============================================
+-- TEAM DETECTION
+-- ============================================
+
+function ESP._getTeamValue(playerFolder)
+	if not playerFolder then return nil end
+
+	local team = playerFolder:FindFirstChild(ESP._config.TEAM_FOLDER_NAME)
+	if not team then return nil end
+
+	if team:IsA("StringValue") then
+		return team.Value
+	elseif team:IsA("ObjectValue") then
+		local target = team.Value
+		if target then return target.Name end
+	end
+
+	return nil
+end
+
+function ESP._getColorForTeam(teamName)
+	if not teamName then return ESP._config.DEFAULT_COLOR end
+	return ESP._config.TEAM_COLORS[teamName] or ESP._config.DEFAULT_COLOR
+end
+
+-- ============================================
+-- MODEL RESOLUTION
+-- ============================================
+
+function ESP._getCharacterFromFolder(playerFolder)
+	if not playerFolder then return nil end
+
+	if playerFolder:FindFirstChildWhichIsA("Humanoid", true) then
+		return playerFolder
+	end
+
+	for _, child in ipairs(playerFolder:GetChildren()) do
+		if child:IsA("Model") and child:FindFirstChildWhichIsA("Humanoid", true) then
+			return child
+		end
+	end
+
+	return nil
+end
+
+-- ============================================
+-- HIGHLIGHT CREATION
+-- ============================================
+
+function ESP._createHighlight(model, color)
+	if not model then return nil end
+
+	local highlight = Instance.new("Highlight")
+	highlight.Name = "ESP_Highlight"
+	highlight.Adornee = model
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.FillColor = color
+	highlight.FillTransparency = ESP._config.HIGHLIGHT_FILL_TRANSPARENCY
+	highlight.OutlineColor = color
+	highlight.OutlineTransparency = ESP._config.HIGHLIGHT_OUTLINE_TRANSPARENCY
+	highlight.Enabled = not ESP._externalPause
+	highlight.Parent = model
+
+	return highlight
+end
+
+function ESP._updateHighlightColor(highlight, color)
+	if not highlight then return end
+	pcall(function()
+		highlight.FillColor = color
+		highlight.OutlineColor = color
+	end)
+end
+
+function ESP._setHighlightVisible(highlight, visible)
+	if not highlight then return end
+	pcall(function()
+		highlight.Enabled = visible
+	end)
+end
+
+-- ============================================
+-- TRACKING / APPLYING
+-- ============================================
+
+function ESP._track(model, teamName)
+	if not model or not model.Parent then return end
+
+	local existing = ESP._tracked[model]
+
+	if existing then
+		if existing.team ~= teamName then
+			existing.team = teamName
+			ESP._updateHighlightColor(existing.highlight, ESP._getColorForTeam(teamName))
+		end
+		return
+	end
+
+	local highlight = ESP._createHighlight(model, ESP._getColorForTeam(teamName))
+	if not highlight then return end
+
+	ESP._tracked[model] = {
+		highlight = highlight,
+		team = teamName,
+	}
+end
+
+function ESP._untrack(model)
+	if not model then return end
+	local entry = ESP._tracked[model]
+	if not entry then return end
+
+	if entry.highlight then
+		ESP._safeDestroy(entry.highlight)
+	end
+
+	ESP._tracked[model] = nil
+end
+
+function ESP._untrackAll()
+	for model, _ in pairs(ESP._tracked) do
+		ESP._untrack(model)
+	end
+	ESP._tracked = {}
+end
+
+function ESP._applyAllVisibility()
+	local visible = ESP._enabled and not ESP._externalPause
+	for _, entry in pairs(ESP._tracked) do
+		ESP._setHighlightVisible(entry.highlight, visible)
+	end
+end
+
+-- ============================================
+-- SCAN
+-- ============================================
+
+function ESP._scanWorkspacePlayers()
+	local seen = {}
+
+	local workspacePlayers = ESP._workspace:FindFirstChild("Players")
+	if not workspacePlayers then return seen end
+
+	local localPlayer = ESP._players.LocalPlayer
+
+	for _, playerFolder in ipairs(workspacePlayers:GetChildren()) do
+		if playerFolder:IsA("Folder") then
+			if not localPlayer or playerFolder.Name ~= localPlayer.Name then
+				local teamName = ESP._getTeamValue(playerFolder)
+
+				if teamName and ESP._config.TEAM_COLORS[teamName] then
+					local character = ESP._getCharacterFromFolder(playerFolder)
+					if character then
+						seen[character] = teamName
+					end
+				end
+			end
+		end
+	end
+
+	return seen
+end
+
+function ESP._scanMonstersFolder()
+	local seen = {}
+	if not ESP._config.INCLUDE_MONSTERS_FOLDER then return seen end
+
+	local monstersFolder = ESP._workspace:FindFirstChild("Monsters")
+	if not monstersFolder then return seen end
+
+	for _, object in ipairs(monstersFolder:GetDescendants()) do
+		if object:IsA("Model") then
+			local humanoid = object:FindFirstChildWhichIsA("Humanoid", true)
+			if humanoid and humanoid.Health > 0 then
+				seen[object] = "Monsters"
+			end
+		end
+	end
+
+	return seen
+end
+
+function ESP._refresh()
+	local seen = {}
+
+	for model, teamName in pairs(ESP._scanWorkspacePlayers()) do
+		seen[model] = teamName
+	end
+
+	for model, teamName in pairs(ESP._scanMonstersFolder()) do
+		seen[model] = teamName
+	end
+
+	for model, teamName in pairs(seen) do
+		ESP._track(model, teamName)
+	end
+
+	for model, _ in pairs(ESP._tracked) do
+		if not seen[model] or not model.Parent then
+			ESP._untrack(model)
+		end
+	end
+end
+
+-- ============================================
+-- LIFECYCLE
+-- ============================================
+
+function ESP.enable()
+	ESP.cleanup()
+
+	ESP._generation += 1
+	ESP._enabled = true
+	ESP._externalPause = false
+
+	ESP._refresh()
+
+	local generation = ESP._generation
+
+	local thread = task.spawn(function()
+		while generation == ESP._generation and ESP._enabled do
+			pcall(ESP._refresh)
+			task.wait(ESP._config.REFRESH_INTERVAL)
+		end
+	end)
+
+	ESP._trackTask(thread)
+end
+
+function ESP.disable()
+	ESP._enabled = false
+	ESP.cleanup()
+end
+
+function ESP.isEnabled()
+	return ESP._enabled
+end
+
+function ESP.cleanup()
+	ESP._enabled = false
+	ESP._generation += 1
+
+	for index, thread in pairs(ESP._tasks) do
+		ESP._safeCancel(thread)
+		ESP._tasks[index] = nil
+	end
+	ESP._tasks = {}
+
+	for index, connection in pairs(ESP._connections) do
+		ESP._safeDisconnect(connection)
+		ESP._connections[index] = nil
+	end
+	ESP._connections = {}
+
+	ESP._untrackAll()
+
+	for index, instance in pairs(ESP._instances) do
+		ESP._safeDestroy(instance)
+		ESP._instances[index] = nil
+	end
+	ESP._instances = {}
+
+	ESP._guiElements = {}
+end
+
+return ESP
