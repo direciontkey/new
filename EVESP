@@ -1,340 +1,242 @@
-local ESP = {
-	NAME = "ESP",
-	_players = game:GetService("Players"),
-	_runService = game:GetService("RunService"),
-	_workspace = game:GetService("Workspace"),
-	_enabled = false,
-	_externalPause = false,
-	_generation = 0,
-	_connections = {},
-	_instances = {},
-	_tasks = {},
-	_tracked = {}, -- [model] = {highlight=Highlight, team=string}
-	_guiElements = {},
+local Feature = {}
+
+Feature.NAME = "Player ESP"
+
+Feature._enabled = false
+Feature._connections = {}
+Feature._playerConnections = {}
+Feature._folderConnections = {}
+Feature._highlights = {}
+
+Feature._colors = {
+    Monsters = Color3.fromRGB(255, 50, 50),
+    Players = Color3.fromRGB(50, 255, 80)
 }
 
--- ============================================
--- CONFIGURATION
--- ============================================
+Feature._workspace = game:GetService("Workspace")
+Feature._players = game:GetService("Players")
 
-ESP._config = {
-	REFRESH_INTERVAL = 0.30,
-	TEAM_FOLDER_NAME = "TEAM",
-	TEAM_COLORS = {
-		Monsters = Color3.fromRGB(255, 60, 60),   -- red
-		Players  = Color3.fromRGB(60, 255, 120),  -- green
-	},
-	DEFAULT_COLOR = Color3.fromRGB(200, 200, 200),
-	HIGHLIGHT_FILL_TRANSPARENCY = 0.65,
-	HIGHLIGHT_OUTLINE_TRANSPARENCY = 0.20,
-	INCLUDE_MONSTERS_FOLDER = false,
-}
+function Feature._getTeam(player)
+    local folder = Feature._workspace:FindFirstChild("Players")
+    local playerFolder = folder and folder:FindFirstChild(player.Name)
+    local team = playerFolder and playerFolder:FindFirstChild("TEAM")
 
--- ============================================
--- EXTERNAL PAUSE
--- ============================================
-
-function ESP.setExternalPause(paused)
-	paused = paused == true
-	if ESP._externalPause == paused then return end
-	ESP._externalPause = paused
-	ESP._applyAllVisibility()
+    return team and team.Value or nil
 end
 
--- ============================================
--- TRACKING HELPERS
--- ============================================
+function Feature._removeHighlight(player)
+    local highlight = Feature._highlights[player]
 
-function ESP._safeDisconnect(connection)
-	if connection then pcall(function() connection:Disconnect() end) end
+    if highlight then
+        highlight:Destroy()
+        Feature._highlights[player] = nil
+    end
 end
 
-function ESP._safeDestroy(instance)
-	if instance then pcall(function() instance:Destroy() end) end
+function Feature._updatePlayer(player)
+    if not Feature._enabled then return end
+
+    local character = player.Character
+
+    if not character then
+        Feature._removeHighlight(player)
+        return
+    end
+
+    local highlight = Feature._highlights[player]
+
+    if not highlight then
+        highlight = Instance.new("Highlight")
+        highlight.Name = "PlayerESP"
+        highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        highlight.FillTransparency = 0.5
+        highlight.OutlineTransparency = 0
+        Feature._highlights[player] = highlight
+    end
+
+    local color = Feature._getTeam(player) == "Monsters"
+        and Feature._colors.Monsters
+        or Feature._colors.Players
+
+    highlight.Adornee = character
+    highlight.FillColor = color
+    highlight.OutlineColor = color
+    highlight.Parent = character
 end
 
-function ESP._safeCancel(thread)
-	if thread then pcall(function() task.cancel(thread) end) end
+function Feature._connectPlayer(player)
+    if Feature._playerConnections[player] then return end
+
+    local connections = {}
+    Feature._playerConnections[player] = connections
+
+    table.insert(connections, player.CharacterAdded:Connect(function()
+        task.wait(0.1)
+        Feature._updatePlayer(player)
+    end))
+
+    table.insert(connections, player.CharacterRemoving:Connect(function()
+        Feature._removeHighlight(player)
+    end))
+
+    if player.Character then
+        Feature._updatePlayer(player)
+    end
 end
 
-function ESP._trackConnection(connection)
-	if connection then ESP._connections[#ESP._connections + 1] = connection end
-	return connection
+function Feature._disconnectPlayer(player)
+    local connections = Feature._playerConnections[player]
+
+    if connections then
+        for _, connection in ipairs(connections) do
+            connection:Disconnect()
+        end
+
+        Feature._playerConnections[player] = nil
+    end
+
+    Feature._removeHighlight(player)
 end
 
-function ESP._trackInstance(instance)
-	if instance then ESP._instances[#ESP._instances + 1] = instance end
-	return instance
+function Feature._connectPlayerFolder(playerFolder)
+    local function connectTeam(team)
+        if team.Name ~= "TEAM" then return end
+
+        local player = Feature._players:FindFirstChild(playerFolder.Name)
+
+        if player then
+            Feature._updatePlayer(player)
+        end
+
+        table.insert(
+            Feature._folderConnections,
+            team:GetPropertyChangedSignal("Value"):Connect(function()
+                local currentPlayer = Feature._players:FindFirstChild(playerFolder.Name)
+
+                if currentPlayer then
+                    Feature._updatePlayer(currentPlayer)
+                end
+            end)
+        )
+    end
+
+    local team = playerFolder:FindFirstChild("TEAM")
+
+    if team then
+        connectTeam(team)
+    end
+
+    table.insert(
+        Feature._folderConnections,
+        playerFolder.ChildAdded:Connect(connectTeam)
+    )
 end
 
-function ESP._trackTask(thread)
-	if thread then ESP._tasks[#ESP._tasks + 1] = thread end
-	return thread
+function Feature._setup()
+    for _, player in ipairs(Feature._players:GetPlayers()) do
+        Feature._connectPlayer(player)
+    end
+
+    table.insert(
+        Feature._connections,
+        Feature._players.PlayerAdded:Connect(function(player)
+            Feature._connectPlayer(player)
+        end)
+    )
+
+    table.insert(
+        Feature._connections,
+        Feature._players.PlayerRemoving:Connect(function(player)
+            Feature._disconnectPlayer(player)
+        end)
+    )
+
+    local folder = Feature._workspace:FindFirstChild("Players")
+
+    if folder then
+        for _, playerFolder in ipairs(folder:GetChildren()) do
+            Feature._connectPlayerFolder(playerFolder)
+        end
+
+        table.insert(
+            Feature._connections,
+            folder.ChildAdded:Connect(function(playerFolder)
+                Feature._connectPlayerFolder(playerFolder)
+
+                local player = Feature._players:FindFirstChild(playerFolder.Name)
+
+                if player then
+                    Feature._updatePlayer(player)
+                end
+            end)
+        )
+    end
+
+    table.insert(
+        Feature._connections,
+        Feature._workspace.ChildAdded:Connect(function(child)
+            if child.Name ~= "Players" then return end
+
+            for _, playerFolder in ipairs(child:GetChildren()) do
+                Feature._connectPlayerFolder(playerFolder)
+            end
+
+            table.insert(
+                Feature._connections,
+                child.ChildAdded:Connect(function(playerFolder)
+                    Feature._connectPlayerFolder(playerFolder)
+
+                    local player = Feature._players:FindFirstChild(playerFolder.Name)
+
+                    if player then
+                        Feature._updatePlayer(player)
+                    end
+                end)
+            )
+        end)
+    )
 end
 
--- ============================================
--- TEAM DETECTION
--- ============================================
+function Feature.enable()
+    if Feature._enabled then return end
 
-function ESP._getTeamValue(playerFolder)
-	if not playerFolder then return nil end
+    Feature.cleanup()
 
-	local team = playerFolder:FindFirstChild(ESP._config.TEAM_FOLDER_NAME)
-	if not team then return nil end
-
-	if team:IsA("StringValue") then
-		return team.Value
-	elseif team:IsA("ObjectValue") then
-		local target = team.Value
-		if target then return target.Name end
-	end
-
-	return nil
+    Feature._enabled = true
+    Feature._setup()
 end
 
-function ESP._getColorForTeam(teamName)
-	if not teamName then return ESP._config.DEFAULT_COLOR end
-	return ESP._config.TEAM_COLORS[teamName] or ESP._config.DEFAULT_COLOR
+function Feature.disable()
+    if not Feature._enabled then return end
+
+    Feature._enabled = false
+    Feature.cleanup()
 end
 
--- ============================================
--- MODEL RESOLUTION
--- ============================================
-
-function ESP._getCharacterFromFolder(playerFolder)
-	if not playerFolder then return nil end
-
-	if playerFolder:FindFirstChildWhichIsA("Humanoid", true) then
-		return playerFolder
-	end
-
-	for _, child in ipairs(playerFolder:GetChildren()) do
-		if child:IsA("Model") and child:FindFirstChildWhichIsA("Humanoid", true) then
-			return child
-		end
-	end
-
-	return nil
+function Feature.isEnabled()
+    return Feature._enabled
 end
 
--- ============================================
--- HIGHLIGHT CREATION
--- ============================================
+function Feature.cleanup()
+    for _, connection in ipairs(Feature._connections) do
+        connection:Disconnect()
+    end
 
-function ESP._createHighlight(model, color)
-	if not model then return nil end
+    table.clear(Feature._connections)
 
-	local highlight = Instance.new("Highlight")
-	highlight.Name = "ESP_Highlight"
-	highlight.Adornee = model
-	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	highlight.FillColor = color
-	highlight.FillTransparency = ESP._config.HIGHLIGHT_FILL_TRANSPARENCY
-	highlight.OutlineColor = color
-	highlight.OutlineTransparency = ESP._config.HIGHLIGHT_OUTLINE_TRANSPARENCY
-	highlight.Enabled = not ESP._externalPause
-	highlight.Parent = model
+    for _, connection in ipairs(Feature._folderConnections) do
+        connection:Disconnect()
+    end
 
-	return highlight
+    table.clear(Feature._folderConnections)
+
+    for player in pairs(Feature._playerConnections) do
+        Feature._disconnectPlayer(player)
+    end
+
+    for player in pairs(Feature._highlights) do
+        Feature._removeHighlight(player)
+    end
 end
 
-function ESP._updateHighlightColor(highlight, color)
-	if not highlight then return end
-	pcall(function()
-		highlight.FillColor = color
-		highlight.OutlineColor = color
-	end)
-end
-
-function ESP._setHighlightVisible(highlight, visible)
-	if not highlight then return end
-	pcall(function()
-		highlight.Enabled = visible
-	end)
-end
-
--- ============================================
--- TRACKING / APPLYING
--- ============================================
-
-function ESP._track(model, teamName)
-	if not model or not model.Parent then return end
-
-	local existing = ESP._tracked[model]
-
-	if existing then
-		if existing.team ~= teamName then
-			existing.team = teamName
-			ESP._updateHighlightColor(existing.highlight, ESP._getColorForTeam(teamName))
-		end
-		return
-	end
-
-	local highlight = ESP._createHighlight(model, ESP._getColorForTeam(teamName))
-	if not highlight then return end
-
-	ESP._tracked[model] = {
-		highlight = highlight,
-		team = teamName,
-	}
-end
-
-function ESP._untrack(model)
-	if not model then return end
-	local entry = ESP._tracked[model]
-	if not entry then return end
-
-	if entry.highlight then
-		ESP._safeDestroy(entry.highlight)
-	end
-
-	ESP._tracked[model] = nil
-end
-
-function ESP._untrackAll()
-	for model, _ in pairs(ESP._tracked) do
-		ESP._untrack(model)
-	end
-	ESP._tracked = {}
-end
-
-function ESP._applyAllVisibility()
-	local visible = ESP._enabled and not ESP._externalPause
-	for _, entry in pairs(ESP._tracked) do
-		ESP._setHighlightVisible(entry.highlight, visible)
-	end
-end
-
--- ============================================
--- SCAN
--- ============================================
-
-function ESP._scanWorkspacePlayers()
-	local seen = {}
-
-	local workspacePlayers = ESP._workspace:FindFirstChild("Players")
-	if not workspacePlayers then return seen end
-
-	local localPlayer = ESP._players.LocalPlayer
-
-	for _, playerFolder in ipairs(workspacePlayers:GetChildren()) do
-		if playerFolder:IsA("Folder") then
-			if not localPlayer or playerFolder.Name ~= localPlayer.Name then
-				local teamName = ESP._getTeamValue(playerFolder)
-
-				if teamName and ESP._config.TEAM_COLORS[teamName] then
-					local character = ESP._getCharacterFromFolder(playerFolder)
-					if character then
-						seen[character] = teamName
-					end
-				end
-			end
-		end
-	end
-
-	return seen
-end
-
-function ESP._scanMonstersFolder()
-	local seen = {}
-	if not ESP._config.INCLUDE_MONSTERS_FOLDER then return seen end
-
-	local monstersFolder = ESP._workspace:FindFirstChild("Monsters")
-	if not monstersFolder then return seen end
-
-	for _, object in ipairs(monstersFolder:GetDescendants()) do
-		if object:IsA("Model") then
-			local humanoid = object:FindFirstChildWhichIsA("Humanoid", true)
-			if humanoid and humanoid.Health > 0 then
-				seen[object] = "Monsters"
-			end
-		end
-	end
-
-	return seen
-end
-
-function ESP._refresh()
-	local seen = {}
-
-	for model, teamName in pairs(ESP._scanWorkspacePlayers()) do
-		seen[model] = teamName
-	end
-
-	for model, teamName in pairs(ESP._scanMonstersFolder()) do
-		seen[model] = teamName
-	end
-
-	for model, teamName in pairs(seen) do
-		ESP._track(model, teamName)
-	end
-
-	for model, _ in pairs(ESP._tracked) do
-		if not seen[model] or not model.Parent then
-			ESP._untrack(model)
-		end
-	end
-end
-
--- ============================================
--- LIFECYCLE
--- ============================================
-
-function ESP.enable()
-	ESP.cleanup()
-
-	ESP._generation += 1
-	ESP._enabled = true
-	ESP._externalPause = false
-
-	ESP._refresh()
-
-	local generation = ESP._generation
-
-	local thread = task.spawn(function()
-		while generation == ESP._generation and ESP._enabled do
-			pcall(ESP._refresh)
-			task.wait(ESP._config.REFRESH_INTERVAL)
-		end
-	end)
-
-	ESP._trackTask(thread)
-end
-
-function ESP.disable()
-	ESP._enabled = false
-	ESP.cleanup()
-end
-
-function ESP.isEnabled()
-	return ESP._enabled
-end
-
-function ESP.cleanup()
-	ESP._enabled = false
-	ESP._generation += 1
-
-	for index, thread in pairs(ESP._tasks) do
-		ESP._safeCancel(thread)
-		ESP._tasks[index] = nil
-	end
-	ESP._tasks = {}
-
-	for index, connection in pairs(ESP._connections) do
-		ESP._safeDisconnect(connection)
-		ESP._connections[index] = nil
-	end
-	ESP._connections = {}
-
-	ESP._untrackAll()
-
-	for index, instance in pairs(ESP._instances) do
-		ESP._safeDestroy(instance)
-		ESP._instances[index] = nil
-	end
-	ESP._instances = {}
-
-	ESP._guiElements = {}
-end
-
-return ESP
+return Feature
