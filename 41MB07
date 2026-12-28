@@ -12,7 +12,6 @@ local Feature = {
 	_showFOV = false,
 	_fov = 5,
 	_fppEnabled = false,
-	_frozen = false,
 	_lastFireTime = 0,
 	_generation = 0,
 	_connections = {},
@@ -33,9 +32,6 @@ local Feature = {
 	_hasDrawing = false,
 	_sliderDragging = false,
 	_aimbotRenderConnection = nil,
-	_freezeConnection = nil,
-	_lastFToggleClick = 0,
-	_pendingFOVState = nil,
 }
 
 -- ============================================
@@ -59,7 +55,6 @@ Feature._config = {
 	FOV_VISUAL_DISTANCE = 100,
 	FOV_VISUAL_LENGTH = 0.75,
 	EXACT_BOUNDARY_SEGMENTS = 96,
-	DOUBLE_CLICK_TIME = 0.25,
 }
 
 -- ============================================
@@ -80,11 +75,17 @@ Feature._guiName = "AimbotGUI"
 function Feature.setExternalPause(paused)
 	paused = paused == true
 	if Feature._externalPause == paused then return end
+
 	Feature._externalPause = paused
+
 	if paused then
-		if Feature._aimbotEnabled then Feature._setAimbotEnabled(false) end
+		if Feature._aimbotEnabled then
+			Feature._setAimbotEnabled(false)
+		end
 	else
-		if Feature._enabled and not Feature._aimbotEnabled then Feature._setAimbotEnabled(true) end
+		if Feature._enabled and not Feature._aimbotEnabled then
+			Feature._setAimbotEnabled(true)
+		end
 	end
 end
 
@@ -93,29 +94,41 @@ end
 -- ============================================
 
 function Feature._safeDisconnect(connection)
-	if connection then pcall(function() connection:Disconnect() end) end
+	if connection then
+		pcall(function() connection:Disconnect() end)
+	end
 end
 
 function Feature._safeDestroy(instance)
-	if instance then pcall(function() instance:Destroy() end) end
+	if instance then
+		pcall(function() instance:Destroy() end)
+	end
 end
 
 function Feature._safeCancel(thread)
-	if thread then pcall(function() task.cancel(thread) end) end
+	if thread then
+		pcall(function() task.cancel(thread) end)
+	end
 end
 
 function Feature._trackConnection(connection)
-	if connection then Feature._connections[#Feature._connections + 1] = connection end
+	if connection then
+		Feature._connections[#Feature._connections + 1] = connection
+	end
 	return connection
 end
 
 function Feature._trackInstance(instance)
-	if instance then Feature._instances[#Feature._instances + 1] = instance end
+	if instance then
+		Feature._instances[#Feature._instances + 1] = instance
+	end
 	return instance
 end
 
 function Feature._trackTask(thread)
-	if thread then Feature._tasks[#Feature._tasks + 1] = thread end
+	if thread then
+		Feature._tasks[#Feature._tasks + 1] = thread
+	end
 	return thread
 end
 
@@ -124,13 +137,20 @@ end
 -- ============================================
 
 function Feature._isDrawingAvailable()
-	if Feature._drawingLibrary ~= nil then return Feature._hasDrawing end
-	local success, result = pcall(function() return Drawing end)
+	if Feature._drawingLibrary ~= nil then
+		return Feature._hasDrawing
+	end
+
+	local success, result = pcall(function()
+		return Drawing
+	end)
+
 	if success and type(result) == "table" then
 		Feature._drawingLibrary = result
 		Feature._hasDrawing = true
 		return true
 	end
+
 	Feature._drawingLibrary = false
 	Feature._hasDrawing = false
 	return false
@@ -142,6 +162,7 @@ end
 
 function Feature._createFOVLine(thickness, transparency, color)
 	if not Feature._hasDrawing then return nil end
+
 	local success, line = pcall(function()
 		local drawing = Feature._drawingLibrary.new("Line")
 		drawing.Visible = false
@@ -150,33 +171,40 @@ function Feature._createFOVLine(thickness, transparency, color)
 		drawing.Color = color or Feature._fovBoundaryColor
 		return drawing
 	end)
+
 	if success and line then
 		Feature._modifiedDrawing[#Feature._modifiedDrawing + 1] = line
 		return line
 	end
+
 	return nil
 end
 
 function Feature._createFOVDrawing()
 	Feature._fovLines = {}
 	Feature._fovExtraLines = {}
+
 	if not Feature._isDrawingAvailable() then return end
+
 	for _ = 1, Feature._config.EXACT_BOUNDARY_SEGMENTS do
 		local line = Feature._createFOVLine(
 			Feature._config.FOV_DRAWING_THICKNESS,
 			Feature._config.FOV_DRAWING_TRANSPARENCY,
 			Feature._fovBoundaryColor
 		)
+
 		if line then
 			Feature._fovLines[#Feature._fovLines + 1] = line
 		end
 	end
+
 	for _ = 1, 5 do
 		local line = Feature._createFOVLine(
 			Feature._config.FOV_CENTER_THICKNESS,
 			Feature._config.FOV_CENTER_TRANSPARENCY,
 			Feature._fovCenterColor
 		)
+
 		if line then
 			Feature._fovExtraLines[#Feature._fovExtraLines + 1] = line
 		end
@@ -190,6 +218,7 @@ end
 
 function Feature._hidePool(pool)
 	if not pool then return end
+
 	for index = 1, #pool do
 		Feature._hideLine(pool[index])
 	end
@@ -197,11 +226,13 @@ end
 
 function Feature._setLine(line, from, to, visible, thickness, transparency, color)
 	if not line then return end
+
 	pcall(function()
 		if from and to then
 			line.From = from
 			line.To = to
 			line.Visible = visible
+
 			if thickness then line.Thickness = thickness end
 			if transparency then line.Transparency = transparency end
 			if color then line.Color = color end
@@ -217,10 +248,13 @@ end
 
 function Feature._worldToScreen(camera, worldPosition)
 	if not camera then return nil end
+
 	local success, position, visible = pcall(function()
 		return camera:WorldToViewportPoint(worldPosition)
 	end)
+
 	if not success or not visible then return nil end
+
 	return Vector2.new(position.X, position.Y)
 end
 
@@ -233,6 +267,7 @@ function Feature._getFOVWorldDistance(camera)
 	local visualLength = screenHeight * Feature._config.FOV_VISUAL_LENGTH
 	local cameraFOV = math.rad(camera.FieldOfView)
 	local distance = (visualLength / 2) / math.tan(cameraFOV / 2)
+
 	return math.clamp(distance, 10, Feature._config.FOV_VISUAL_DISTANCE)
 end
 
@@ -243,8 +278,10 @@ function Feature._getExactAngularBoundaryPoint(camera, rotation, distance)
 	local up = cf.UpVector
 	local fovRadians = math.rad(Feature._fov)
 	local rotationRadians = math.rad(rotation)
+
 	local radial = right * math.cos(rotationRadians) + up * math.sin(rotationRadians)
 	local direction = look * math.cos(fovRadians) + radial * math.sin(fovRadians)
+
 	return cf.Position + direction * distance
 end
 
@@ -253,13 +290,7 @@ function Feature._updateFOVVisualization()
 
 	local camera = Feature._workspace.CurrentCamera
 
-	if not camera then
-		Feature._hidePool(Feature._fovLines)
-		Feature._hidePool(Feature._fovExtraLines)
-		return
-	end
-
-	if not Feature._showFOV then
+	if not camera or not Feature._showFOV then
 		Feature._hidePool(Feature._fovLines)
 		Feature._hidePool(Feature._fovExtraLines)
 		return
@@ -270,6 +301,7 @@ function Feature._updateFOVVisualization()
 
 	for i = 0, Feature._config.EXACT_BOUNDARY_SEGMENTS do
 		local rotation = (i / Feature._config.EXACT_BOUNDARY_SEGMENTS) * 360
+
 		points[i + 1] = Feature._worldToScreen(
 			camera,
 			Feature._getExactAngularBoundaryPoint(camera, rotation, distance)
@@ -342,7 +374,6 @@ function Feature._getAngleToTarget(targetPosition)
 end
 
 function Feature._isWithinFOV(targetPosition)
-	if not Feature._showFOV then return true end
 	return Feature._getAngleToTarget(targetPosition) <= Feature._fov
 end
 
@@ -449,7 +480,6 @@ function Feature._getAllMonsters()
 		end
 	end
 
-	-- Existing workspace.Monsters
 	local monstersFolder = Feature._getMonstersFolder()
 
 	if monstersFolder then
@@ -460,7 +490,6 @@ function Feature._getAllMonsters()
 		end
 	end
 
-	-- workspace.Players player TEAM detection
 	local playersFolder = Feature._workspace:FindFirstChild("Players")
 
 	if playersFolder then
@@ -941,82 +970,6 @@ function Feature._equipWeapon()
 end
 
 -- ============================================
--- FREEZE / THAW
--- ============================================
-
-function Feature._getRoot(character)
-	return character and (
-		character:FindFirstChild("HumanoidRootPart")
-		or character.PrimaryPart
-	)
-end
-
-function Feature._freeze()
-	if Feature._frozen then
-		return
-	end
-
-	local player = Feature._players.LocalPlayer
-	if not player then return end
-
-	local character = player.Character
-	local root = Feature._getRoot(character)
-
-	if not root then
-		return
-	end
-
-	Feature._frozen = true
-
-	local lockedRotation = root.CFrame.Rotation
-	local generation = Feature._generation
-
-	Feature._freezeConnection = Feature._runService.Heartbeat:Connect(function()
-		if generation ~= Feature._generation
-			or not Feature._enabled
-			or not Feature._frozen then
-			return
-		end
-
-		character = player.Character
-		root = Feature._getRoot(character)
-
-		if not root then
-			return
-		end
-
-		local position = root.Position
-
-		pcall(function()
-			root.CFrame = CFrame.new(position) * lockedRotation
-		end)
-	end)
-
-	Feature._trackConnection(Feature._freezeConnection)
-	Feature._updateGUI()
-end
-
-function Feature._thaw()
-	Feature._frozen = false
-
-	local connection = Feature._freezeConnection
-	Feature._freezeConnection = nil
-
-	if connection then
-		Feature._safeDisconnect(connection)
-
-		for index = #Feature._connections, 1, -1 do
-			if Feature._connections[index] == connection then
-				table.remove(Feature._connections, index)
-				break
-			end
-		end
-	end
-
-	Feature._updateGUI()
-end
-
--- ============================================
 -- AIMBOT LOOP
 -- ============================================
 
@@ -1104,11 +1057,13 @@ function Feature._setAimbotEnabled(enabled)
 	Feature._aimbotEnabled = enabled
 
 	if enabled then
+		Feature._showFOV = true
 		Feature._invalidateGunCache()
 
 		if not Feature._hasAllowedWeaponEquipped() then
 			if not Feature._equipWeapon() then
 				Feature._aimbotEnabled = false
+				Feature._showFOV = false
 				Feature._updateGUI()
 				return
 			end
@@ -1117,22 +1072,12 @@ function Feature._setAimbotEnabled(enabled)
 		Feature._setFPP(true)
 		Feature._startAimbot()
 	else
+		Feature._showFOV = false
 		Feature._stopAimbotLoop()
 		Feature._lastFireTime = 0
 		Feature._targetCache.part = nil
 		Feature._targetCache.time = 0
 		Feature._setFPP(false)
-	end
-
-	Feature._updateGUI()
-end
-
-function Feature._setFOVVisible(enabled)
-	Feature._showFOV = enabled == true
-
-	if not Feature._showFOV then
-		Feature._hidePool(Feature._fovLines)
-		Feature._hidePool(Feature._fovExtraLines)
 	end
 
 	Feature._updateGUI()
@@ -1167,28 +1112,6 @@ function Feature._updateGUI()
 				Feature._aimbotEnabled
 				and Color3.fromRGB(0, 200, 80)
 				or Color3.fromRGB(200, 50, 50)
-		end)
-	end
-
-	if elements.fovToggle then
-		pcall(function()
-			elements.fovToggle.BackgroundColor3 =
-				Feature._showFOV
-				and Color3.fromRGB(255, 80, 0)
-				or Color3.fromRGB(80, 80, 80)
-
-			elements.fovToggle.Text = "F"
-		end)
-	end
-
-	if elements.smoothToggle then
-		pcall(function()
-			elements.smoothToggle.BackgroundColor3 =
-				Feature._frozen
-				and Color3.fromRGB(0, 200, 200)
-				or Color3.fromRGB(80, 80, 80)
-
-			elements.smoothToggle.Text = "F"
 		end)
 	end
 
@@ -1360,33 +1283,6 @@ function Feature._createGUI()
 	buttonCorner.Parent = mainToggle
 
 	-- ========================================
-	-- FOV BUTTON
-	-- ========================================
-
-	local fovToggle = Feature._trackInstance(Instance.new("TextButton"))
-	fovToggle.Name = "FOVToggle"
-	fovToggle.Size = UDim2.new(0, 30, 0, 30)
-    fovToggle.Position = UDim2.new(0.5, 0, 1, 31)
-	fovToggle.AnchorPoint = Vector2.new(0.5, 1)
-	fovToggle.BackgroundColor3 =
-		Feature._showFOV
-		and Color3.fromRGB(255, 80, 0)
-		or Color3.fromRGB(80, 80, 80)
-
-	fovToggle.BackgroundTransparency = 0.2
-	fovToggle.BorderSizePixel = 0
-	fovToggle.Text = "F"
-	fovToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
-	fovToggle.TextSize = 10
-	fovToggle.Font = Enum.Font.GothamBold
-	fovToggle.Parent = mainFrame
-	elements.fovToggle = fovToggle
-
-	local fovCorner = Feature._trackInstance(Instance.new("UICorner"))
-	fovCorner.CornerRadius = UDim.new(0, 4)
-	fovCorner.Parent = fovToggle
-
-	-- ========================================
 	-- FOV ANGLE LABEL
 	-- ========================================
 
@@ -1470,33 +1366,6 @@ function Feature._createGUI()
 	knobCorner.Parent = sliderKnob
 
 	-- ========================================
-	-- FREEZE TOGGLE
-	-- ========================================
-
-	local smoothToggle = Feature._trackInstance(Instance.new("TextButton"))
-	smoothToggle.Name = "Freeze"
-	smoothToggle.Size = UDim2.new(0, 30, 0, 30)
-    smoothToggle.Position = UDim2.new(1, 21, 0, -28)
-	smoothToggle.AnchorPoint = Vector2.new(1, 0)
-	smoothToggle.BackgroundColor3 =
-		Feature._frozen
-		and Color3.fromRGB(0, 200, 200)
-		or Color3.fromRGB(80, 80, 80)
-
-	smoothToggle.BackgroundTransparency = 0.2
-	smoothToggle.BorderSizePixel = 0
-	smoothToggle.Text = "A"
-	smoothToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
-	smoothToggle.TextSize = 10
-	smoothToggle.Font = Enum.Font.GothamBold
-	smoothToggle.Parent = mainFrame
-	elements.smoothToggle = smoothToggle
-
-	local smoothCorner = Feature._trackInstance(Instance.new("UICorner"))
-	smoothCorner.CornerRadius = UDim.new(0, 4)
-	smoothCorner.Parent = smoothToggle
-
-	-- ========================================
 	-- GUI CONNECTIONS
 	-- ========================================
 
@@ -1550,67 +1419,13 @@ function Feature._createGUI()
 	end))
 
 	-- ========================================
-	-- FOV BUTTON:
-	-- SINGLE CLICK = IMMEDIATE FOV ON/OFF
-	-- DOUBLE CLICK = SHOW/HIDE SLIDER
-	-- DOUBLE CLICK RESTORES ORIGINAL FOV STATE
+	-- FOV ANGLE LABEL
+	-- CLICK = SHOW/HIDE SLIDER
 	-- ========================================
 
-	Feature._trackConnection(fovToggle.MouseButton1Click:Connect(function()
+	Feature._trackConnection(fovAngleLabel.MouseButton1Click:Connect(function()
 		if not Feature._enabled then return end
-
-		local currentTime = os.clock()
-
-		if currentTime - Feature._lastFToggleClick <= Feature._config.DOUBLE_CLICK_TIME then
-			Feature._lastFToggleClick = 0
-
-			if Feature._pendingFOVState ~= nil then
-				Feature._setFOVVisible(Feature._pendingFOVState)
-				Feature._pendingFOVState = nil
-			end
-
-			Feature._toggleFOVSlider()
-			return
-		end
-
-		Feature._lastFToggleClick = currentTime
-
-		-- Save the original state so a second click can restore it.
-		Feature._pendingFOVState = Feature._showFOV
-
-		-- Apply the single-click action immediately.
-		Feature._setFOVVisible(not Feature._showFOV)
-
-		local generation = Feature._generation
-		local clickTime = currentTime
-
-		local thread = task.delay(Feature._config.DOUBLE_CLICK_TIME, function()
-			if generation ~= Feature._generation
-				or not Feature._enabled then
-				return
-			end
-
-			if Feature._lastFToggleClick == clickTime then
-				Feature._lastFToggleClick = 0
-				Feature._pendingFOVState = nil
-			end
-		end)
-
-		Feature._trackTask(thread)
-	end))
-
-	-- ========================================
-	-- FREEZE BUTTON
-	-- ========================================
-
-	Feature._trackConnection(smoothToggle.MouseButton1Click:Connect(function()
-		if not Feature._enabled then return end
-
-		if Feature._frozen then
-			Feature._thaw()
-		else
-			Feature._freeze()
-		end
+		Feature._toggleFOVSlider()
 	end))
 
 	Feature._updateGUI()
@@ -1640,8 +1455,6 @@ function Feature._setupInput()
 
 		if input.KeyCode == Enum.KeyCode.F then
 			Feature._setAimbotEnabled(not Feature._aimbotEnabled)
-		elseif input.KeyCode == Enum.KeyCode.C then
-			Feature._setFOVVisible(not Feature._showFOV)
 		end
 	end))
 end
@@ -1718,14 +1531,12 @@ function Feature.enable()
 	Feature._enabled = true
 	Feature._aimbotEnabled = false
 	Feature._externalPause = false
-	Feature._frozen = false
+	Feature._showFOV = false
 	Feature._sliderDragging = false
 	Feature._lastFireTime = 0
-	Feature._lastFToggleClick = 0
-	Feature._pendingFOVState = nil
-	Feature._freezeConnection = nil
 
 	Feature._playerCharacters = {}
+
 	Feature._targetCache = {
 		part = nil,
 		time = 0
@@ -1758,16 +1569,9 @@ function Feature.cleanup()
 	Feature._generation += 1
 	Feature._aimbotEnabled = false
 	Feature._externalPause = false
+	Feature._showFOV = false
 	Feature._sliderDragging = false
 	Feature._lastFireTime = 0
-	Feature._lastFToggleClick = 0
-	Feature._pendingFOVState = nil
-
-	-- ========================================
-	-- THAW CHARACTER
-	-- ========================================
-
-	Feature._thaw()
 
 	Feature._stopSliderCapture()
 	Feature._stopAimbotLoop()
@@ -1815,8 +1619,7 @@ function Feature.cleanup()
 	Feature._fovExtraLines = {}
 	Feature._guiElements = {}
 	Feature._aimbotRenderConnection = nil
-	Feature._freezeConnection = nil
-	Feature._frozen = false
+	Feature._fppEnabled = false
 	Feature._player = nil
 end
 
