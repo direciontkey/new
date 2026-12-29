@@ -133,7 +133,7 @@ local PLACE_CONFIGS = {
 	},
 	
 	-- winter boss 
-	[102045105107929] = {
+	[72514231828081] = {
 		FEATURE_URLS = SHARED_FEATURE_URLS,
 		FeatureRows = SHARED_FEATURE_ROWS,
 	},
