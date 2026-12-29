@@ -120,6 +120,11 @@ local PLACE_CONFIGS = {
 		FEATURE_URLS = SHARED_FEATURE_URLS,
 		FeatureRows = SHARED_FEATURE_ROWS,
 	},
+	-- winter 
+	[104414955087896] = {
+		FEATURE_URLS = SHARED_FEATURE_URLS,
+		FeatureRows = SHARED_FEATURE_ROWS,
+	},
 }
 
 local PlaceConfig = PLACE_CONFIGS[game.PlaceId]
