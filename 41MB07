@@ -293,13 +293,12 @@ function Feature._updateFOVVisualization()
         end
     end
 
-    local center = Vector2.new(
+    local centerWorld = camera.CFrame.Position + camera.CFrame.LookVector * distance
+    local centerScreen = Feature._worldToScreen(camera, centerWorld)
+    local center = centerScreen or Vector2.new(
         camera.ViewportSize.X / 2,
         camera.ViewportSize.Y / 2
     )
-
-    local centerWorld = camera.CFrame.Position + camera.CFrame.LookVector * distance
-    local centerScreen = Feature._worldToScreen(camera, centerWorld)
 
     Feature._setLine(
         Feature._fovExtraLines[1],
