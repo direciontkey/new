@@ -120,8 +120,13 @@ local PLACE_CONFIGS = {
 		FEATURE_URLS = SHARED_FEATURE_URLS,
 		FeatureRows = SHARED_FEATURE_ROWS,
 	},
-	-- winter 
+	-- winter get ticket
 	[104414955087896] = {
+		FEATURE_URLS = SHARED_FEATURE_URLS,
+		FeatureRows = SHARED_FEATURE_ROWS,
+	},
+	-- winter pvp
+	[102045105107929] = {
 		FEATURE_URLS = SHARED_FEATURE_URLS,
 		FeatureRows = SHARED_FEATURE_ROWS,
 	},
