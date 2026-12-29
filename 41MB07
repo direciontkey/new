@@ -32,8 +32,6 @@ local Feature = {
     _hasDrawing = false,
     _sliderDragging = false,
     _aimbotRenderConnection = nil,
-    _lastFToggleClick = 0,
-    _pendingFOVState = nil,
 }
 
 -- ============================================
@@ -54,10 +52,7 @@ Feature._config = {
     FOV_DRAWING_TRANSPARENCY = 1,
     FOV_CENTER_THICKNESS = 1,
     FOV_CENTER_TRANSPARENCY = 0.5,
-    FOV_VISUAL_DISTANCE = 100,
-    FOV_VISUAL_LENGTH = 0.75,
     EXACT_BOUNDARY_SEGMENTS = 96,
-    DOUBLE_CLICK_TIME = 0.25,
 }
 
 -- ============================================
@@ -223,27 +218,52 @@ function Feature._worldToScreen(camera, worldPosition)
 end
 
 -- ============================================
--- FOV VISUALIZATION
+-- FOV VISUALIZATION (2D SCREEN-SPACE APPROACH)
+--
+-- Instead of projecting a 3D ring and correcting for
+-- viewport insets, we:
+--   1. Project the camera's forward point once to get
+--      the true screen-space center of the aim cone.
+--   2. Compute the screen-space radius by projecting a
+--      single point at the FOV angle offset (up) and
+--      measuring its distance from that center.
+--   3. Draw the circle purely in 2D screen space.
+--
+-- This guarantees the ring is centered on where the
+-- angular FOV check actually is (camera look direction),
+-- and is immune to any world-to-viewport inset offset.
 -- ============================================
 
-function Feature._getFOVWorldDistance(camera)
-    local screenHeight = camera.ViewportSize.Y
-    local visualLength = screenHeight * Feature._config.FOV_VISUAL_LENGTH
-    local cameraFOV = math.rad(camera.FieldOfView)
-    local distance = (visualLength / 2) / math.tan(cameraFOV / 2)
-    return math.clamp(distance, 10, Feature._config.FOV_VISUAL_DISTANCE)
+function Feature._getAimScreenCenter(camera)
+    local forwardWorld = camera.CFrame.Position
+        + camera.CFrame.LookVector * 10
+    local screen = Feature._worldToScreen(camera, forwardWorld)
+    if screen then
+        return screen
+    end
+    return Vector2.new(
+        camera.ViewportSize.X / 2,
+        camera.ViewportSize.Y / 2
+    )
 end
 
-function Feature._getExactAngularBoundaryPoint(camera, rotation, distance)
+function Feature._getFOVScreenRadius(camera, center)
+    -- Build a point at the FOV half-angle offset from the
+    -- look direction in the camera's up plane.
     local cf = camera.CFrame
-    local look = cf.LookVector
-    local right = cf.RightVector
-    local up = cf.UpVector
     local fovRadians = math.rad(Feature._fov)
-    local rotationRadians = math.rad(rotation)
-    local radial = right * math.cos(rotationRadians) + up * math.sin(rotationRadians)
-    local direction = look * math.cos(fovRadians) + radial * math.sin(fovRadians)
-    return cf.Position + direction * distance
+
+    local direction = cf.LookVector * math.cos(fovRadians)
+        + cf.UpVector * math.sin(fovRadians)
+
+    local worldPoint = cf.Position + direction * 10
+    local screenPoint = Feature._worldToScreen(camera, worldPoint)
+
+    if not screenPoint then
+        return 0
+    end
+
+    return (screenPoint - center).Magnitude
 end
 
 function Feature._updateFOVVisualization()
@@ -263,64 +283,63 @@ function Feature._updateFOVVisualization()
         return
     end
 
-    local distance = Feature._getFOVWorldDistance(camera)
+    local center = Feature._getAimScreenCenter(camera)
+    local radius = Feature._getFOVScreenRadius(camera, center)
 
-    -- Offset correction: where the camera forward projects vs. true screen center
-    local forwardWorld = camera.CFrame.Position + camera.CFrame.LookVector * distance
-    local forwardScreen = Feature._worldToScreen(camera, forwardWorld)
-
-    local viewportCenter = Vector2.new(
-        camera.ViewportSize.X / 2,
-        camera.ViewportSize.Y / 2
-    )
-
-    local offset = Vector2.new(0, 0)
-    if forwardScreen then
-        offset = viewportCenter - forwardScreen
+    if radius <= 0 then
+        Feature._hidePool(Feature._fovLines)
+        Feature._hidePool(Feature._fovExtraLines)
+        return
     end
 
+    local segments = Feature._config.EXACT_BOUNDARY_SEGMENTS
     local points = {}
 
-    for i = 0, Feature._config.EXACT_BOUNDARY_SEGMENTS do
-        local rotation = (i / Feature._config.EXACT_BOUNDARY_SEGMENTS) * 360
-        local worldPoint = Feature._getExactAngularBoundaryPoint(camera, rotation, distance)
-        local screen = Feature._worldToScreen(camera, worldPoint)
-        if screen then
-            screen = screen + offset
-        end
-        points[i + 1] = screen
+    for i = 0, segments do
+        local angle = (i / segments) * math.pi * 2
+        points[i + 1] = center + Vector2.new(
+            math.cos(angle) * radius,
+            math.sin(angle) * radius
+        )
     end
 
-    for i = 1, Feature._config.EXACT_BOUNDARY_SEGMENTS do
+    for i = 1, segments do
         local p1 = points[i]
         local p2 = points[i + 1]
 
-        if p1 and p2 then
-            Feature._setLine(
-                Feature._fovLines[i],
-                p1,
-                p2,
-                true,
-                Feature._config.FOV_DRAWING_THICKNESS,
-                Feature._config.FOV_DRAWING_TRANSPARENCY,
-                Feature._fovBoundaryColor
-            )
-        else
-            Feature._hideLine(Feature._fovLines[i])
-        end
+        Feature._setLine(
+            Feature._fovLines[i],
+            p1,
+            p2,
+            true,
+            Feature._config.FOV_DRAWING_THICKNESS,
+            Feature._config.FOV_DRAWING_TRANSPARENCY,
+            Feature._fovBoundaryColor
+        )
     end
 
+    -- Crosshair: small center marker (two short lines)
     Feature._setLine(
         Feature._fovExtraLines[1],
-        viewportCenter,
-        viewportCenter + Vector2.new(1, 1),
-        false,
+        center - Vector2.new(4, 0),
+        center + Vector2.new(4, 0),
+        true,
         Feature._config.FOV_CENTER_THICKNESS,
         Feature._config.FOV_CENTER_TRANSPARENCY,
         Feature._fovCenterColor
     )
 
-    for i = 2, #Feature._fovExtraLines do
+    Feature._setLine(
+        Feature._fovExtraLines[2],
+        center - Vector2.new(0, 4),
+        center + Vector2.new(0, 4),
+        true,
+        Feature._config.FOV_CENTER_THICKNESS,
+        Feature._config.FOV_CENTER_TRANSPARENCY,
+        Feature._fovCenterColor
+    )
+
+    for i = 3, #Feature._fovExtraLines do
         Feature._hideLine(Feature._fovExtraLines[i])
     end
 end
@@ -1512,8 +1531,6 @@ function Feature.enable()
     Feature._externalPause = false
     Feature._sliderDragging = false
     Feature._lastFireTime = 0
-    Feature._lastFToggleClick = 0
-    Feature._pendingFOVState = nil
 
     Feature._playerCharacters = {}
     Feature._targetCache = {
@@ -1550,8 +1567,6 @@ function Feature.cleanup()
     Feature._externalPause = false
     Feature._sliderDragging = false
     Feature._lastFireTime = 0
-    Feature._lastFToggleClick = 0
-    Feature._pendingFOVState = nil
 
     Feature._stopSliderCapture()
     Feature._stopAimbotLoop()
