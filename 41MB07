@@ -264,14 +264,31 @@ function Feature._updateFOVVisualization()
     end
 
     local distance = Feature._getFOVWorldDistance(camera)
+
+    -- Offset correction: where the camera forward projects vs. true screen center
+    local forwardWorld = camera.CFrame.Position + camera.CFrame.LookVector * distance
+    local forwardScreen = Feature._worldToScreen(camera, forwardWorld)
+
+    local viewportCenter = Vector2.new(
+        camera.ViewportSize.X / 2,
+        camera.ViewportSize.Y / 2
+    )
+
+    local offset = Vector2.new(0, 0)
+    if forwardScreen then
+        offset = viewportCenter - forwardScreen
+    end
+
     local points = {}
 
     for i = 0, Feature._config.EXACT_BOUNDARY_SEGMENTS do
         local rotation = (i / Feature._config.EXACT_BOUNDARY_SEGMENTS) * 360
-        points[i + 1] = Feature._worldToScreen(
-            camera,
-            Feature._getExactAngularBoundaryPoint(camera, rotation, distance)
-        )
+        local worldPoint = Feature._getExactAngularBoundaryPoint(camera, rotation, distance)
+        local screen = Feature._worldToScreen(camera, worldPoint)
+        if screen then
+            screen = screen + offset
+        end
+        points[i + 1] = screen
     end
 
     for i = 1, Feature._config.EXACT_BOUNDARY_SEGMENTS do
@@ -293,18 +310,11 @@ function Feature._updateFOVVisualization()
         end
     end
 
-    local centerWorld = camera.CFrame.Position + camera.CFrame.LookVector * distance
-    local centerScreen = Feature._worldToScreen(camera, centerWorld)
-    local center = centerScreen or Vector2.new(
-        camera.ViewportSize.X / 2,
-        camera.ViewportSize.Y / 2
-    )
-
     Feature._setLine(
         Feature._fovExtraLines[1],
-        center,
-        centerScreen,
-        centerScreen ~= nil,
+        viewportCenter,
+        viewportCenter + Vector2.new(1, 1),
+        false,
         Feature._config.FOV_CENTER_THICKNESS,
         Feature._config.FOV_CENTER_TRANSPARENCY,
         Feature._fovCenterColor
